@@ -1305,7 +1305,9 @@ mod test {
     }
 
     #[test]
-    fn dusk_gas_limit_defaults_to_five_million() {
+    fn dusk_gas_limits_default_to_five_million_and_bound_the_delivery_ceiling() {
+        use hyperlane_dusk::RUSK_BLOCK_GAS_LIMIT;
+
         let mut value = json!({
             "domainid": 1337, "chainid": 7, "name": "test", "protocol": "dusk",
             "rpcurls": [{"http": "http://localhost:8080"}],
@@ -1315,33 +1317,47 @@ mod test {
             "validatorannounce": "0x0000000000000000000000000000000000000003",
             "merkletreehook": "0x0000000000000000000000000000000000000004"
         });
-        let gas_limit = |value: &serde_json::Value| {
-            let chain = parse_chain(
+        let limits = |value: &serde_json::Value| {
+            parse_chain(
                 ValueParser::new(Default::default(), value),
                 "test",
                 "fallback",
             )
-            .unwrap();
-            let crate::settings::ChainConnectionConf::Dusk(connection) = chain.connection else {
-                panic!("expected Dusk transport");
-            };
-            connection.gas_limit
+            .map(|chain| {
+                let crate::settings::ChainConnectionConf::Dusk(connection) = chain.connection
+                else {
+                    panic!("expected Dusk transport");
+                };
+                (connection.gas_limit, connection.max_gas_limit)
+            })
         };
-        assert_eq!(gas_limit(&value), 5_000_000);
-        value["gaslimit"] = json!(30_000_000);
-        assert_eq!(gas_limit(&value), 30_000_000);
-        // No block holds more.
-        value["gaslimit"] = json!(3_000_000_000u64);
-        assert_eq!(gas_limit(&value), 3_000_000_000);
-        value["gaslimit"] = json!(3_000_000_001u64);
-        let error = parse_chain(
-            ValueParser::new(Default::default(), &value),
-            "test",
-            "fallback",
-        )
-        .expect_err("a gasLimit over the block gas limit must be rejected")
-        .to_string();
-        assert!(error.contains("block gas limit"), "{error}");
+        assert_eq!(limits(&value).unwrap(), (5_000_000, None));
+        // With gasLimit omitted, maxGasLimit is still checked against the 5M default.
+        value["maxgaslimit"] = json!(4_999_999);
+        let error = limits(&value).unwrap_err().to_string();
+        assert!(error.contains("Dusk maxGasLimit"), "{error}");
+        value.as_object_mut().unwrap().remove("maxgaslimit");
+
+        value["gaslimit"] = json!(RUSK_BLOCK_GAS_LIMIT);
+        assert_eq!(limits(&value).unwrap(), (RUSK_BLOCK_GAS_LIMIT, None));
+        for invalid in [0, RUSK_BLOCK_GAS_LIMIT + 1] {
+            value["gaslimit"] = json!(invalid);
+            let error = limits(&value).unwrap_err().to_string();
+            assert!(error.contains("Dusk gasLimit"), "{error}");
+        }
+
+        value["gaslimit"] = json!(6_000_000);
+        for max in [6_000_000, 30_000_000, RUSK_BLOCK_GAS_LIMIT] {
+            value["maxgaslimit"] = json!(max);
+            assert_eq!(limits(&value).unwrap(), (6_000_000, Some(max)));
+        }
+        for invalid in [5_999_999, RUSK_BLOCK_GAS_LIMIT + 1] {
+            value["maxgaslimit"] = json!(invalid);
+            let error = limits(&value).unwrap_err().to_string();
+            assert!(error.contains("Dusk maxGasLimit"), "{error}");
+        }
+        value["maxgaslimit"] = json!("invalid");
+        assert!(limits(&value).is_err());
     }
 
     #[test]

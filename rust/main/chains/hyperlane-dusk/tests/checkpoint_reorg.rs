@@ -145,6 +145,7 @@ impl ArchiveFixture {
                 chain_id: 0,
                 event_cursor_dir: std::env::temp_dir(),
                 gas_limit: 1,
+                max_gas_limit: None,
                 gas_price: 1,
                 native_token: NativeToken::default(),
                 op_submission_config: OpSubmissionConfig::default(),

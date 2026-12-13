@@ -464,6 +464,7 @@ impl Fixture {
             chain_id: 0,
             event_cursor_dir: self._directory.path().to_path_buf(),
             gas_limit: 5_000_000,
+            max_gas_limit: None,
             gas_price: 2_000,
             native_token: NativeToken::default(),
             op_submission_config: OpSubmissionConfig::default(),

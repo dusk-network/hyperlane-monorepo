@@ -133,6 +133,36 @@ fn chose_a_nonce(node: &Node) -> bool {
 }
 
 #[tokio::test]
+async fn paid_gas_can_raise_the_submission_limit_without_raising_the_estimate_or_default() {
+    let _env = HELPER_ENV.lock().await;
+    let node = Node::start(false);
+    std::env::set_var("DUSK_TX_BIN", node.helper());
+    let mut conn = connection(&node.url, node.directory.path(), false);
+    conn.max_gas_limit = Some(10_000_000);
+    let mailbox = node.mailbox_with_config(conn);
+
+    let mut paid = delivery(0);
+    paid.2 = Some(U256::from(7_000_000));
+    let mut default = delivery(1);
+    default.2 = None;
+    let mut capped = delivery(2);
+    capped.2 = Some(U256::from(12_000_000));
+    let estimate = mailbox
+        .process_estimate_costs(&paid.0, &paid.1)
+        .await
+        .unwrap();
+    assert_eq!(estimate.gas_limit, U256::from(GAS_LIMIT));
+    one_by_one(&mailbox, &[paid, default, capped]).await;
+    std::env::remove_var("DUSK_TX_BIN");
+
+    let calls = node.invocations();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].contains("--gas-limit 7000000 "), "{calls:?}");
+    assert!(calls[1].contains("--gas-limit 5000000 "), "{calls:?}");
+    assert!(calls[2].contains("--gas-limit 10000000 "), "{calls:?}");
+}
+
+#[tokio::test]
 async fn deliveries_go_one_at_a_time_unless_pipelining_is_opted_in() {
     let _env = HELPER_ENV.lock().await;
     // A helper that could pipeline, and a configuration with a batch size,
@@ -163,19 +193,9 @@ async fn deliveries_go_one_at_a_time_unless_pipelining_is_opted_in() {
     // Opted in, but with batches of one: still one at a time.
     let node = Node::start(true);
     std::env::set_var("DUSK_TX_BIN", node.helper());
-    let rues = std::sync::Arc::new(hyperlane_dusk::RuesClient::new(node.url.clone()).unwrap());
-    let provider = std::sync::Arc::new(hyperlane_dusk::DuskProvider::new(domain(), rues.clone()));
     let mut conn = connection(&node.url, node.directory.path(), true);
     conn.op_submission_config.max_batch_size = 1;
-    let mailbox = hyperlane_dusk::DuskMailbox::new(
-        provider,
-        rues,
-        hyperlane_core::H256::from(MAILBOX),
-        hyperlane_core::H256::from(HOOK),
-        domain(),
-        Some(hyperlane_dusk::DuskSigner::new(hyperlane_core::H256::repeat_byte(1)).unwrap()),
-        conn,
-    );
+    let mailbox = node.mailbox_with_config(conn);
     assert!(!mailbox.supports_batching());
     one_by_one(&mailbox, &deliveries[..2]).await;
     assert!(!chose_a_nonce(&node), "{:?}", node.invocations());
@@ -1275,8 +1295,13 @@ async fn a_signer_at_its_bound_fills_a_nonce_whose_message_another_relayer_deliv
     let _env = HELPER_ENV.lock().await;
     let node = Node::start(true);
     std::env::set_var("DUSK_TX_BIN", node.helper());
-    let mailbox = node.mailbox(true).with_submission_limits(patient(4));
-    let deliveries: Vec<_> = (0..5).map(delivery).collect();
+    let mut conn = connection(&node.url, node.directory.path(), true);
+    conn.max_gas_limit = Some(10_000_000);
+    let mailbox = node
+        .mailbox_with_config(conn)
+        .with_submission_limits(patient(4));
+    let mut deliveries: Vec<_> = (0..5).map(delivery).collect();
+    deliveries[1].2 = Some(U256::from(7_000_000));
     node.pause(true);
     let batch = mailbox.process_deliveries(&deliveries[..4]).await.unwrap();
     assert!(batch.failed_indexes.is_empty());
@@ -1287,12 +1312,18 @@ async fn a_signer_at_its_bound_fills_a_nonce_whose_message_another_relayer_deliv
     tokio::time::sleep(PAST_DROP_GRACE).await;
     // At the bound, the signer used to stall for good. Its first nonce
     // now gets a filler, since that delivery would fail, and the others go
-    // again with their nonces; the new delivery waits for room.
+    // again with their nonces (keeping each stored reservation's original gas
+    // limit even if the batch requests a different one); the new delivery
+    // waits for room.
+    deliveries[1].2 = Some(U256::from(8_000_000));
     let batch = mailbox.process_deliveries(&deliveries[1..]).await.unwrap();
     assert_eq!(batch.failed_indexes, [3]);
     assert_eq!(node.propagated(), [1, 2, 3, 4, 1, 2, 3, 4]);
     node.settle(4).await;
-    assert_eq!(included_at(&node, 1).unwrap().tx.function, "state_version");
+    let filler = included_at(&node, 1).unwrap().tx;
+    assert_eq!(filler.function, "state_version");
+    assert_eq!(filler.gas_limit, GAS_LIMIT);
+    assert_eq!(included_at(&node, 2).unwrap().tx.gas_limit, 7_000_000);
     for nonce in 2..=4 {
         assert_eq!(included_at(&node, nonce).unwrap().tx.function, "process");
         assert!(included_at(&node, nonce).unwrap().error.is_none());
