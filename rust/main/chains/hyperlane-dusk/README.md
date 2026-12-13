@@ -227,11 +227,10 @@ how to run the local bridge.
   helper from the companion repository. The agent runs it as a subprocess
   (`DUSK_TX_BIN`, or `dusk-tx` on `PATH`) and passes the RPC URL and signing
   key on stdin. Before retrying an uncertain submission, the agent reconciles
-  it against the transaction hash it prepared. A delivery is submitted with
-  the gas limit the relayer's gas policy asks for, which follows the gas the
-  sender paid for, but at most `gasLimit` and Rusk's block gas limit of
-  3,000,000,000: the mempool keeps a transaction over the block gas limit
-  without any block taking it, and a failed transaction pays its whole limit.
+  it against the transaction hash it prepared. The agent caps the gas the
+  relayer requests for a delivery at `maxGasLimit` (default `gasLimit`).
+  Neither setting may exceed Rusk's block gas limit of 3,000,000,000.
+  The mempool can keep a larger transaction without any block taking it.
 - **Deliveries go one at a time by default.** The helper signs each delivery
   with the account's nonce plus one, as the node reports it, sends it and
   returns once it is in a block; the next delivery goes after that. The
@@ -347,9 +346,9 @@ how to run the local bridge.
 
   The node that kept M can then put it in a block, or hand it back to the
   relayer's node: nonce n is now the account's next, so M lands and fails,
-  the message being delivered, and pays its whole gas limit (the delivery's,
-  at most `gasLimit`), which no outcome reports to the relayer. The
-  recipient cannot run twice: the Mailbox delivers a message once. Signing
+  the message being delivered, and pays its whole original gas limit,
+  which no outcome reports to the relayer. The Mailbox delivers a message
+  once, so the recipient cannot run twice. Signing
   the message again with M's nonce instead, which the agent now keeps, would
   need a transaction for every nonce below it that nothing else fills, or
   the signer would wait on that gap for good. The fix, needed before
@@ -658,7 +657,7 @@ how to run the local bridge.
   "rpcUrls": [{ "http": "https://<rusk-node>" }],
   "eventCursorDir": "/var/lib/hyperlane/dusk-events",
   "gasLimit": 5000000,
-  "gasPrice": 2000,
+  "gasPrice": 1,
   "contractQueriesPerSecond": 100,
   "contractQueryBurst": 20,
   "batchContractAddress": "0x93de287b7d349d678a0038fe7772e8960e1a84a1b5da2d0b1f62f532616ce1d4",
@@ -670,13 +669,34 @@ how to run the local bridge.
 }
 ```
 
-`gasLimit` is the gas ceiling of every transaction the agent sends, and
-defaults to 5,000,000, at most Rusk's block gas limit of 3,000,000,000. A
-failed Dusk transaction pays its whole limit, so keep it close to what the
-agent needs: a relayed `process` costs about 1.95M gas plus 0.22M per
-signature the Dusk ISM checks, and a validator announcement about 2.1M. It
-is also the estimate the relayer's gas payment policy compares payments
-with, since Rusk reports no gas for a simulation.
+`gasLimit` (default 5,000,000) is the delivery estimate and default gas
+limit. It must be positive. It sets the limit for deliveries without an
+explicit gas request, validator announcements and nonce fillers.
+
+`maxGasLimit` optionally lets a delivery use more gas when the sender paid
+for it through the IGP. It defaults to `gasLimit` and must be between
+`gasLimit` and 3,000,000,000 inclusive. For example, with the settings
+above and `"maxGasLimit": 10000000`, a request for 7M gas submits 7M and
+a request for 12M submits 10M. The estimate stays at 5M.
+
+**Use `onChainFeeQuoting` as the first matching `gasPaymentEnforcement`
+policy for Dusk deliveries when raising the ceiling.** It checks unspent
+IGP gas against `gasFraction` of the estimate. The `minimum` policy can
+also forward unspent gas but checks only a fixed payment amount, and
+`none` always requests the estimate. The chain configuration cannot
+enforce which policy matches a message.
+
+**Do not apply the relayer's `transactionGasLimit` to Dusk.** It sends
+over-limit requests back for preparation before Dusk can cap them. If
+other chains need it, add the Dusk chain name to `skipTransactionGasLimitFor`.
+
+A failed Dusk transaction pays its **entire submitted limit**. Each
+transaction needs its gas limit times `gasPrice` (default 1 LUX) in the
+signer's balance when it is admitted and again when it executes. Keep both
+limits close to what the agent needs. A relayed `process` costs about 1.95M
+gas plus 0.22M per signature the Dusk ISM checks, and a validator
+announcement about 2.1M. A pipelined delivery retried from a stored
+reservation retains its original limit even after a configuration change.
 
 `contractQueriesPerSecond` and `contractQueryBurst` pace the agent's
 contract queries to its endpoint (see Pacing above); an operator of a node

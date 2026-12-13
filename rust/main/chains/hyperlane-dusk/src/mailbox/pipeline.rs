@@ -39,7 +39,7 @@ use hyperlane_core::{
     BatchResult, ChainResult, FixedPointNumber, HyperlaneMessage, Metadata, TxOutcome, H256, U256,
 };
 
-use super::{signer_key, unix_millis, DuskMailbox, RUSK_BLOCK_GAS_LIMIT};
+use super::{signer_key, unix_millis, DuskMailbox};
 use crate::rues::{
     bounded_error, bounded_text, Holder, Reservation, SentDelivery, Submission, TransactionStatus,
     MAX_RESERVATION_TXS,
@@ -557,9 +557,18 @@ impl DuskMailbox {
                     };
                     if let Some(position) = member {
                         let delivery = &ready[position];
+                        // Keep a stored reservation's original gas limit when
+                        // retrying the same message so expenditure drift does
+                        // not mint distinct transaction hashes for one nonce.
+                        let gas_limit = match &reservation.holder {
+                            Holder::Delivery {
+                                message, gas_limit, ..
+                            } if *message == delivery.message_id => *gas_limit,
+                            _ => delivery.gas_limit,
+                        };
                         reservation.holder = Holder::Delivery {
                             message: delivery.message_id,
-                            gas_limit: delivery.gas_limit,
+                            gas_limit,
                             args: delivery.args.clone(),
                         };
                     } else if let Holder::Delivery { message, args, .. } = &reservation.holder {
@@ -596,7 +605,8 @@ impl DuskMailbox {
                 Holder::Delivery {
                     args, gas_limit, ..
                 } => ("process", args.clone(), *gas_limit),
-                Holder::Filler => (FILLER_FUNCTION, Vec::new(), self.filler_gas_limit()),
+                // A filler needs only to consume its nonce, even if it runs out of gas.
+                Holder::Filler => (FILLER_FUNCTION, Vec::new(), self.conn.default_gas_limit()),
             };
             let signed = match crate::tx_sender::dusk_tx_sign(
                 &self.conn,
@@ -686,12 +696,6 @@ impl DuskMailbox {
             }
         }
         Ok(fates)
-    }
-
-    /// The gas limit of a filler: the configured `gasLimit`, at most the
-    /// block gas limit. A filler that runs out of gas still uses its nonce.
-    fn filler_gas_limit(&self) -> u64 {
-        self.conn.gas_limit.min(RUSK_BLOCK_GAS_LIMIT)
     }
 
     /// Release `signer`'s reservation of `nonce`.

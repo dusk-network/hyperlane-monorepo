@@ -1,6 +1,7 @@
 use std::{ops::Add, str::FromStr, time::Duration};
 
 use eyre::eyre;
+use hyperlane_dusk::RUSK_BLOCK_GAS_LIMIT;
 use hyperlane_sealevel::{
     validate_ccs_url, HeliusPriorityFeeLevel, HeliusPriorityFeeOracleConfig, NonEmptyAltAddresses,
     PriorityFeeOracleConfig, ProcessAltOverride, SealevelTransactionFormat,
@@ -1095,14 +1096,29 @@ pub fn build_dusk_connection_conf(
         .unwrap_or(5_000_000);
     // No block holds a transaction over the block gas limit, and the mempool
     // keeps it until it expires.
-    if gas_limit > hyperlane_dusk::RUSK_BLOCK_GAS_LIMIT {
+    if !(1..=RUSK_BLOCK_GAS_LIMIT).contains(&gas_limit) {
         err.push(
             (&chain.cwp).add("gaslimit"),
             eyre!(
-                "Dusk gasLimit {gas_limit} exceeds Rusk's block gas limit of {}",
-                hyperlane_dusk::RUSK_BLOCK_GAS_LIMIT
+                "Dusk gasLimit {gas_limit} must be between 1 and Rusk's block gas limit of {RUSK_BLOCK_GAS_LIMIT}"
             ),
         );
+    }
+
+    let max_gas_limit = chain
+        .chain(err)
+        .get_opt_key("maxGasLimit")
+        .parse_u64()
+        .end();
+    if let Some(max) = max_gas_limit {
+        if !(gas_limit..=RUSK_BLOCK_GAS_LIMIT).contains(&max) {
+            err.push(
+                (&chain.cwp).add("maxgaslimit"),
+                eyre!(
+                    "Dusk maxGasLimit {max} must be between gasLimit {gas_limit} and Rusk's block gas limit of {RUSK_BLOCK_GAS_LIMIT}"
+                ),
+            );
+        }
     }
 
     let gas_price = chain
@@ -1146,6 +1162,7 @@ pub fn build_dusk_connection_conf(
         chain_id,
         event_cursor_dir,
         gas_limit,
+        max_gas_limit,
         gas_price,
         native_token,
         op_submission_config: operation_batch,

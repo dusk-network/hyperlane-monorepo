@@ -534,7 +534,11 @@ async fn run_dusk_tx_at(
         .arg("--args")
         .arg(&args_hex)
         .arg("--gas-limit")
-        .arg(gas_limit.unwrap_or(conn.gas_limit).to_string())
+        .arg(
+            gas_limit
+                .unwrap_or_else(|| conn.default_gas_limit())
+                .to_string(),
+        )
         .arg("--gas-price")
         .arg(conn.gas_price.to_string())
         .args(extra_args)

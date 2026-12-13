@@ -1627,22 +1627,19 @@ impl DuskMailbox {
             .settled(id);
     }
 
-    /// The gas limit a delivery is submitted with: the relayer's, which
-    /// follows the gas the sender paid for, but at most the configured
-    /// `gasLimit` and Rusk's block gas limit. A failed Dusk transaction pays
-    /// its whole limit, and one above the block gas limit stays in the
-    /// mempool for good.
+    /// Only an explicit request may spend more than the estimate. A failed
+    /// Dusk transaction pays its whole limit, so cap it before narrowing.
     fn submission_gas_limit(&self, message: &HyperlaneMessage, requested: Option<U256>) -> u64 {
-        let ceiling = self.conn.gas_limit.min(RUSK_BLOCK_GAS_LIMIT);
         let Some(requested) = requested else {
-            return ceiling;
+            return self.conn.default_gas_limit();
         };
+        let ceiling = self.conn.delivery_gas_limit_ceiling();
         if requested > U256::from(ceiling) {
             debug!(
                 message_id = ?message.id(),
                 requested = %requested,
                 ceiling,
-                "Dusk delivery gas limit capped at the configured gasLimit"
+                "Capping Dusk delivery gas limit"
             );
             return ceiling;
         }
@@ -2278,12 +2275,12 @@ impl Mailbox for DuskMailbox {
         // remote endpoint could replay through propagation, so simulate with
         // an unsigned query of `process` instead. A failure here is a failed
         // estimate: the relayer retries later without submitting. The query
-        // measures no gas, so the configured gas limit remains the ceiling.
+        // measures no gas, so gasLimit remains the estimate for admission.
         let encoded = Self::encode_message(message);
         let args = crate::tx_sender::process_args(metadata, &encoded)?;
         self.simulate_process(message.id(), &args).await?;
         Ok(TxCostEstimate {
-            gas_limit: U256::from(self.conn.gas_limit),
+            gas_limit: U256::from(self.conn.default_gas_limit()),
             gas_price: FixedPointNumber::from(self.conn.gas_price),
             l2_gas_limit: None,
         })
@@ -2445,6 +2442,7 @@ mod tests {
                 chain_id: 1,
                 event_cursor_dir: std::env::temp_dir(),
                 gas_limit: 1,
+                max_gas_limit: None,
                 gas_price: 1,
                 native_token: NativeToken::default(),
                 op_submission_config: OpSubmissionConfig::default(),
@@ -2459,8 +2457,8 @@ mod tests {
     }
 
     #[test]
-    fn a_delivery_gas_limit_is_at_most_gas_limit_and_the_block_gas_limit() {
-        let mailbox = |gas_limit: u64| {
+    fn delivery_gas_defaults_to_the_estimate_and_caps_explicit_requests() {
+        let mailbox = |gas_limit: u64, max_gas_limit: Option<u64>| {
             let rues =
                 Arc::new(RuesClient::new(Url::parse("http://127.0.0.1:1").unwrap()).unwrap());
             let domain = HyperlaneDomain::from_config(
@@ -2483,6 +2481,7 @@ mod tests {
                     chain_id: 1,
                     event_cursor_dir: std::env::temp_dir(),
                     gas_limit,
+                    max_gas_limit,
                     gas_price: 1,
                     native_token: NativeToken::default(),
                     op_submission_config: OpSubmissionConfig::default(),
@@ -2492,7 +2491,7 @@ mod tests {
             )
         };
         let message = HyperlaneMessage::default();
-        let five_million = mailbox(5_000_000);
+        let five_million = mailbox(5_000_000, None);
         let limit =
             |requested: Option<U256>| five_million.submission_gas_limit(&message, requested);
         assert_eq!(limit(None), 5_000_000);
@@ -2501,10 +2500,27 @@ mod tests {
         // delivery pays, nor one over u64.
         assert_eq!(limit(Some(U256::from(9_000_000_000u64))), 5_000_000);
         assert_eq!(limit(Some(U256::MAX)), 5_000_000);
-        // No block holds more than the block gas limit, whatever the
-        // configuration says (the parser refuses such a gasLimit).
+
+        let opted_in = mailbox(5_000_000, Some(10_000_000));
+        let limit = |requested| opted_in.submission_gas_limit(&message, requested);
+        assert_eq!(limit(None), 5_000_000);
+        for gas in [2_000_000, 5_000_000, 7_000_000, 10_000_000] {
+            assert_eq!(limit(Some(U256::from(gas))), gas);
+        }
+        assert_eq!(limit(Some(U256::from(10_000_001))), 10_000_000);
+        assert_eq!(limit(Some(U256::MAX)), 10_000_000);
+
+        // A caller constructing the connection directly can bypass the parser.
         assert_eq!(
-            mailbox(u64::MAX).submission_gas_limit(&message, None),
+            mailbox(5_000_000, Some(1)).submission_gas_limit(&message, Some(U256::MAX)),
+            5_000_000
+        );
+        assert_eq!(
+            mailbox(5_000_000, Some(u64::MAX)).submission_gas_limit(&message, Some(U256::MAX)),
+            RUSK_BLOCK_GAS_LIMIT
+        );
+        assert_eq!(
+            mailbox(u64::MAX, None).submission_gas_limit(&message, None),
             RUSK_BLOCK_GAS_LIMIT
         );
     }

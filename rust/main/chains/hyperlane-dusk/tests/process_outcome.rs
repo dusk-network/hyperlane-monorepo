@@ -290,6 +290,7 @@ impl Fixture {
                 chain_id: 0,
                 event_cursor_dir: self.directory.path().to_path_buf(),
                 gas_limit: FULL_GAS,
+                max_gas_limit: None,
                 gas_price: 2,
                 native_token: NativeToken::default(),
                 op_submission_config: OpSubmissionConfig::default(),
@@ -519,7 +520,7 @@ async fn failed_simulation_fails_the_estimate() {
 }
 
 #[tokio::test]
-async fn passing_simulation_estimates_the_configured_ceiling() {
+async fn passing_simulation_estimates_the_configured_gas_limit() {
     let _env_guard = HELPER_ENV.lock().await;
     let fixture = Fixture::start(Helper::Success);
     let estimate = fixture

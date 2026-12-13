@@ -1179,8 +1179,12 @@ impl Node {
     /// A Mailbox of this node's chain, submitting deliveries pipelined or
     /// one at a time, keeping its deliveries in flight in memory.
     pub fn mailbox(&self, pipelined: bool) -> DuskMailbox {
+        self.mailbox_with_config(connection(&self.url, self.directory.path(), pipelined))
+    }
+
+    pub fn mailbox_with_config(&self, conn: ConnectionConf) -> DuskMailbox {
         let rues = Arc::new(RuesClient::new(self.url.clone()).unwrap());
-        mailbox(rues, &self.url, self.directory.path(), pipelined)
+        mailbox(rues, conn)
     }
 
     /// A Mailbox that keeps its deliveries in flight in the event store at
@@ -1189,7 +1193,7 @@ impl Node {
         let rues = Arc::new(
             RuesClient::new_with_event_cursor_dir(self.url.clone(), store.to_path_buf()).unwrap(),
         );
-        mailbox(rues, &self.url, store, pipelined)
+        mailbox(rues, connection(&self.url, store, pipelined))
     }
 
     /// Deliver `delivery`'s message at the tip by another relayer: its
@@ -1441,6 +1445,7 @@ pub fn connection(url: &Url, directory: &Path, pipelined: bool) -> ConnectionCon
         chain_id: 0,
         event_cursor_dir: directory.to_path_buf(),
         gas_limit: GAS_LIMIT,
+        max_gas_limit: None,
         gas_price: 1,
         native_token: NativeToken::default(),
         op_submission_config: OpSubmissionConfig {
@@ -1452,7 +1457,7 @@ pub fn connection(url: &Url, directory: &Path, pipelined: bool) -> ConnectionCon
     }
 }
 
-pub fn mailbox(rues: Arc<RuesClient>, url: &Url, directory: &Path, pipelined: bool) -> DuskMailbox {
+fn mailbox(rues: Arc<RuesClient>, conn: ConnectionConf) -> DuskMailbox {
     let provider = Arc::new(DuskProvider::new(domain(), rues.clone()));
     DuskMailbox::new(
         provider,
@@ -1462,7 +1467,7 @@ pub fn mailbox(rues: Arc<RuesClient>, url: &Url, directory: &Path, pipelined: bo
         domain(),
         // A synthetic fixture key.
         Some(DuskSigner::new(H256::repeat_byte(1)).unwrap()),
-        connection(url, directory, pipelined),
+        conn,
     )
     .with_submission_limits(limits())
 }

@@ -776,6 +776,7 @@ mod tests {
                 chain_id: 7,
                 event_cursor_dir: directory.path().to_path_buf(),
                 gas_limit: 1_000_000,
+                max_gas_limit: None,
                 gas_price: 1,
                 native_token: NativeToken::default(),
                 op_submission_config: OpSubmissionConfig::default(),

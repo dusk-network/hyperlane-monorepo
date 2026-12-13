@@ -617,6 +617,7 @@ fn connection(url: &Url, directory: &Path, gas_limit: u64) -> ConnectionConf {
         chain_id: 0,
         event_cursor_dir: directory.to_path_buf(),
         gas_limit,
+        max_gas_limit: None,
         gas_price: 1,
         native_token: NativeToken::default(),
         op_submission_config: OpSubmissionConfig::default(),
